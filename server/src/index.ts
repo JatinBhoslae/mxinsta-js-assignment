@@ -27,6 +27,7 @@ import featureRoutes from './routes/features.js';
 import paymentsRoutes from './routes/payments.js';
 import marketplaceRoutes from './routes/marketplace.js';
 import analyticsRoutes from './routes/analytics.js';
+import agoraRoutes from './routes/agora.js';
 
 const app = express();
 const server = http.createServer(app);
@@ -112,6 +113,7 @@ app.use('/storage', storageRoutes);
 app.use('/payments', paymentsRoutes);
 app.use('/marketplace', marketplaceRoutes);
 app.use('/events', analyticsRoutes);
+app.use('/agora', agoraRoutes);
 app.use('/', featureRoutes);
 
 // --- Error handler (must be last) ---

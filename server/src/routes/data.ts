@@ -2389,6 +2389,7 @@ const FORCE_OWNER_COLUMN: Record<string, string> = {
   linked_accounts: 'primary_user_id',
   // Wave C BUILD 1: participants/guests have dedicated routes; the room row's
   // host is the caller (useCreateLiveRoom inserts then adds itself as host).
+  live_streams: 'creator_id',
   live_rooms: 'host_id',
   live_room_participants: 'user_id',
 };

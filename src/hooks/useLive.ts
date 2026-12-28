@@ -111,6 +111,8 @@ export function useLiveStream(id: string | undefined) {
       return { ...data, profile } as LiveStream;
     },
     enabled: !!id,
+    // Poll to ensure viewers leave Agora when the host ends the live.
+    refetchInterval: 3000,
   });
 }
 

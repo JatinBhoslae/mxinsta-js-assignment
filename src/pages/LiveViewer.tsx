@@ -32,7 +32,7 @@ import {
   type LiveChatMessage,
   type LiveLikeEvent,
 } from '@/hooks/useLive';
-import { useWebRTCHost, useWebRTCViewer } from '@/hooks/useWebRTC';
+import { useAgoraLive } from '@/hooks/useAgoraLive';
 import { useMyProducts } from '@/hooks/useProducts';
 import { GiftPicker } from '@/components/monetization/GiftPicker';
 import { useTotalTips, useSendTip, useLiveTips } from '@/hooks/useLiveTips';
@@ -96,36 +96,27 @@ const LiveViewer: React.FC = () => {
     if (user && id && !iAmBanned) sendLike.mutate({ liveId: id });
   };
 
-  // WebRTC — host publishes, viewers subscribe. Only run while stream is live.
-  const host = useWebRTCHost(id, isHost && !isEnded);
-  const viewer = useWebRTCViewer(id, !isHost && !isEnded);
+  // Agora media only; existing chat, likes and database lifecycle remain unchanged.
+  const rtc = useAgoraLive(id, !!user && !!live && !isEnded, isHost);
   const videoRef = useRef<HTMLVideoElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const [replayUrl, setReplayUrl] = useState<string | null>(null);
   const [uploadingReplay, setUploadingReplay] = useState(false);
 
-  // Host: start camera immediately.
+  // Native video keeps the existing layout and allows a user gesture if autoplay is blocked.
+  const [audioBlocked, setAudioBlocked] = useState(false);
   useEffect(() => {
-    if (isHost && !isEnded && !host.localStream) {
-      host.start().catch(() => {});
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isHost, isEnded]);
-
-  // Bind video element to the right stream.
-  useEffect(() => {
-    if (!videoRef.current) return;
-    if (isHost) {
-      videoRef.current.srcObject = host.localStream ?? null;
-    } else {
-      videoRef.current.srcObject = viewer.remoteStream ?? null;
-    }
-  }, [isHost, host.localStream, viewer.remoteStream]);
+    const video = videoRef.current;
+    if (!video || isEnded) return;
+    video.srcObject = isHost ? rtc.localStream : rtc.remoteStream;
+    setAudioBlocked(false);
+    if (video.srcObject) video.play().catch(() => setAudioBlocked(true));
+  }, [isHost, isEnded, rtc.localStream, rtc.remoteStream]);
 
   // Host: record for replay.
   useEffect(() => {
-    if (!isHost || !host.localStream || isEnded) return;
+    if (!isHost || !rtc.localStream || isEnded) return;
     if (recorderRef.current) return;
     try {
       const mime =
@@ -134,7 +125,7 @@ const LiveViewer: React.FC = () => {
           : MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
           ? 'video/webm;codecs=vp8,opus'
           : 'video/webm';
-      const rec = new MediaRecorder(host.localStream, { mimeType: mime, videoBitsPerSecond: 1_500_000 });
+      const rec = new MediaRecorder(rtc.localStream, { mimeType: mime, videoBitsPerSecond: 1_500_000 });
       recordedChunksRef.current = [];
       rec.ondataavailable = (e) => e.data.size > 0 && recordedChunksRef.current.push(e.data);
       rec.start(2000);
@@ -142,7 +133,14 @@ const LiveViewer: React.FC = () => {
     } catch (e) {
       /* recording unsupported in some browsers */
     }
-  }, [isHost, host.localStream, isEnded]);
+  }, [isHost, rtc.localStream, isEnded]);
+
+  // Stop a recording when leaving the page or when the live ends externally.
+  useEffect(() => () => {
+    const rec = recorderRef.current;
+    if (rec && rec.state !== 'inactive') rec.stop();
+    recorderRef.current = null;
+  }, [id, isEnded]);
 
   // Load replay if stream ended.
   useEffect(() => {
@@ -224,13 +222,13 @@ const LiveViewer: React.FC = () => {
     } finally {
       setUploadingReplay(false);
     }
-    host.stop();
     try {
       await end.mutateAsync({ id, peak, replayPath });
-    } catch {
-      /* end-stream failure: still leave the room so the host isn't stuck */
+      rtc.stop();
+      navigate(-1);
+    } catch (e) {
+      toast({ title: 'Could not end live', description: e instanceof Error ? e.message : String(e), variant: 'destructive' });
     }
-    navigate(-1);
   };
 
   if (isLoading) {
@@ -277,9 +275,11 @@ const LiveViewer: React.FC = () => {
             muted={isHost}
             className="absolute inset-0 w-full h-full object-cover bg-black"
           />
-          {!isHost && !viewer.remoteStream && (
-            <div className="absolute inset-0 flex items-center justify-center text-white/70 text-sm">
-              Connecting to broadcast…
+          {(!rtc.localStream && isHost || !rtc.remoteStream && !isHost || rtc.error || audioBlocked || rtc.connState === 'disconnected') && (
+            <div className="absolute inset-0 z-30 flex flex-col gap-3 items-center justify-center text-white text-sm px-8 text-center pointer-events-none">
+              <p>{rtc.error || (audioBlocked ? 'Tap to play audio and video' : rtc.connState === 'disconnected' ? 'Disconnected from broadcast' : isHost ? 'Starting your broadcast…' : 'Waiting for host broadcast…')}</p>
+              {(rtc.error || rtc.connState === 'disconnected') && <Button className="pointer-events-auto" onClick={rtc.retry}>Retry connection</Button>}
+              {audioBlocked && <Button className="pointer-events-auto" onClick={() => videoRef.current?.play().then(() => setAudioBlocked(false)).catch(() => {})}>Play stream</Button>}
             </div>
           )}
         </>

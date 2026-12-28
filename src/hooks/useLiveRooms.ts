@@ -160,7 +160,7 @@ export const useLiveRoom = (roomId: string | undefined) => {
       return { ...(data as LiveRoom), host: host ?? undefined } as LiveRoom & { host?: any };
     },
     enabled: !!roomId,
-    refetchInterval: 15000,
+    refetchInterval: 3000,
   });
 };
 

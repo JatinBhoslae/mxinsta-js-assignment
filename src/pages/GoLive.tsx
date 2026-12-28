@@ -4,7 +4,7 @@ import { ArrowLeft, Radio, CameraOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useStartLive, useMyActiveLive } from '@/hooks/useLive';
-import { useWebRTCHost } from '@/hooks/useWebRTC';
+import { useLivePreview } from '@/hooks/useAgoraLive';
 
 const GoLive: React.FC = () => {
   const navigate = useNavigate();
@@ -12,7 +12,7 @@ const GoLive: React.FC = () => {
   const start = useStartLive();
   const { data: mine } = useMyActiveLive();
   // Use a preview instance (not tied to a live yet).
-  const host = useWebRTCHost(undefined, false);
+  const host = useLivePreview();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [permError, setPermError] = useState<string | null>(null);
 
@@ -46,8 +46,7 @@ const GoLive: React.FC = () => {
       // Error toast is surfaced by the mutation itself.
       return;
     }
-    // Keep the media stream alive across navigation — LiveViewer will call getUserMedia again
-    // and browsers will return the same permission grant without a re-prompt.
+    // Release the local preview before Agora opens the camera in LiveViewer.
     host.stop();
     navigate(`/live/${live.id}`);
   };
@@ -77,7 +76,7 @@ const GoLive: React.FC = () => {
                 <>
                   <CameraOff className="w-8 h-8" />
                   <p className="text-sm px-6 text-center">{permError}</p>
-                  <Button size="sm" variant="secondary" onClick={() => host.start().catch(() => {})}>
+                  <Button size="sm" variant="secondary" onClick={() => { setPermError(null); host.start().catch((e) => setPermError(e?.message ?? 'Camera denied')); }}>
                     Try again
                   </Button>
                 </>
@@ -109,7 +108,7 @@ const GoLive: React.FC = () => {
             {mine ? 'Resume your live' : start.isPending ? 'Starting…' : 'Go Live'}
           </Button>
           <p className="text-xs text-muted-foreground text-center">
-            Your camera & mic will broadcast to viewers via WebRTC. A replay is saved when you end.
+            Your camera & mic will broadcast to viewers via Agora. A replay is saved when you end.
           </p>
         </div>
       </div>

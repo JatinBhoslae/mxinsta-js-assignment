@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Mic, MicOff, Hand, Users, Radio, VideoOff, Check, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -14,7 +14,7 @@ import {
   useEndLiveRoom,
   type LiveRoomGuest,
 } from '@/hooks/useLiveRooms';
-import { useWebRTCHost, useWebRTCViewer } from '@/hooks/useWebRTC';
+import { useAgoraLive } from '@/hooks/useAgoraLive';
 import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 
@@ -24,7 +24,7 @@ import { cn } from '@/lib/utils';
  * Rooms are a separate data model from live_streams — they must NOT be opened
  * in LiveViewer (which queries live_streams and would 404). Up to 4
  * participants (host + 3 accepted guests) share the screen via the same
- * WebRTC signaling as live streams; guests join through the hand-raise queue
+ * Agora transport for host video; guests join through the hand-raise queue
  * (/data/live-rooms/:id/invite-guest + /respond). Guest-queue changes are
  * pushed over the `live-room-<id>` broadcast channel (guest-joined /
  * guest-removed), matching the server's documented fanout pattern.
@@ -49,20 +49,17 @@ const LiveRoomViewer: React.FC = () => {
   const iAmAcceptedGuest = !!user && acceptedGuests.some((g) => g.user_id === user.id);
   const iAmPending = !!user && pendingGuests.some((g) => g.user_id === user.id);
 
-  // WebRTC — host publishes, everyone else (guests + viewers) subscribes.
-  const host = useWebRTCHost(id, isHost && !!isLive);
-  const viewer = useWebRTCViewer(id, !isHost && !!isLive);
+  const rtc = useAgoraLive(id, !!user && !!isLive, isHost, 'room');
   const videoRef = useRef<HTMLVideoElement>(null);
+  const [audioBlocked, setAudioBlocked] = useState(false);
 
   useEffect(() => {
-    if (isHost && isLive && !host.localStream) host.start().catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isHost, isLive]);
-
-  useEffect(() => {
-    if (!videoRef.current) return;
-    videoRef.current.srcObject = isHost ? host.localStream ?? null : viewer.remoteStream ?? null;
-  }, [isHost, host.localStream, viewer.remoteStream]);
+    const video = videoRef.current;
+    if (!video || !isLive) return;
+    video.srcObject = isHost ? rtc.localStream : rtc.remoteStream;
+    setAudioBlocked(false);
+    if (video.srcObject) video.play().catch(() => setAudioBlocked(true));
+  }, [isHost, isLive, rtc.localStream, rtc.remoteStream]);
 
   // Guest-queue fanout: the host broadcasts guest-joined/guest-removed on
   // live-room-<id>; everyone refreshes the (already polled) guest list.
@@ -111,9 +108,8 @@ const LiveRoomViewer: React.FC = () => {
 
   const handleEndRoom = () => {
     if (!id) return;
-    broadcastGuest('room-ended', { by: user?.id });
     endRoom.mutate(id, {
-      onSuccess: () => navigate('/live-rooms', { replace: true }),
+      onSuccess: () => { broadcastGuest('room-ended', { by: user?.id }); rtc.stop(); navigate('/live-rooms', { replace: true }); },
       onError: (e: Error) => toast({ title: 'Could not end room', description: e?.message, variant: 'destructive' }),
     });
   };
@@ -310,8 +306,12 @@ const LiveRoomViewer: React.FC = () => {
           )}
         </div>
 
-        {!isHost && isLive && viewer.connState !== 'connected' && (
-          <p className="text-center text-[11px] text-white/40">Connecting to broadcast…</p>
+        {isLive && (rtc.error || rtc.connState !== 'connected' || (!isHost && !rtc.remoteStream) || audioBlocked) && (
+          <div className="text-center space-y-2 text-xs text-white/80">
+            <p>{rtc.error || (audioBlocked ? 'Tap to play audio and video' : rtc.connState === 'disconnected' ? 'Disconnected' : 'Waiting for broadcast…')}</p>
+            {(rtc.error || rtc.connState === 'disconnected') && <Button size="sm" onClick={rtc.retry}>Retry connection</Button>}
+            {audioBlocked && <Button size="sm" onClick={() => videoRef.current?.play().then(() => setAudioBlocked(false)).catch(() => {})}>Play stream</Button>}
+          </div>
         )}
       </div>
     </div>
