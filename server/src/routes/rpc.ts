@@ -97,11 +97,7 @@ router.post(
           return;
         }
         case 'wallet_topup': {
-          const { amount } = body;
-          if (!amount) throw new ApiError(400, 'amount is required');
-          const result = await one('SELECT wallet_topup($1, $2)', [userId, amount]);
-          res.json(result);
-          return;
+          throw new ApiError(403, 'Use Stripe Checkout to top up your wallet');
         }
         case 'record_ad_event': {
           const { promotion_id, event_type } = body;

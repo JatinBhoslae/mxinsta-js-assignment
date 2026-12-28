@@ -36,21 +36,30 @@ export function useWalletTransactions(limit = 50) {
   });
 }
 
+export async function paymentRequest(path: string, method = 'GET', body?: unknown) {
+  const { data: { session } } = await api.auth.getSession();
+  if (!session?.access_token) throw new Error('Please sign in again');
+  const base = (import.meta.env.VITE_API_URL || 'http://localhost:4000').replace(/\/$/, '');
+  const res = await fetch(`${base}/payments${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `Payment request failed (${res.status})`);
+  return data;
+}
+
 export function useTopUp() {
-  const qc = useQueryClient();
-  const { user } = useAuth();
   return useMutation({
     mutationFn: async (amount: number) => {
-      const { data, error } = await api.rpc('wallet_topup', { amount });
-      if (error) throw error;
-      return data;
+      const data = await paymentRequest('/topup', 'POST', { amount });
+      const url = new URL(data.intent.checkout_url);
+      if (url.protocol !== 'https:' || url.hostname !== 'checkout.stripe.com') throw new Error('Invalid Stripe Checkout URL');
+      return url.href;
     },
-    onSuccess: () => {
-      toast({ title: 'Wallet topped up' });
-      qc.invalidateQueries({ queryKey: ['wallet', user?.id] });
-      qc.invalidateQueries({ queryKey: ['wallet-txns', user?.id] });
-    },
-    onError: (e: any) => toast({ title: 'Top-up failed', description: e.message, variant: 'destructive' }),
+    onSuccess: (url) => window.location.assign(url),
+    onError: (e: Error) => toast({ title: 'Top-up failed', description: e.message, variant: 'destructive' }),
   });
 }
 

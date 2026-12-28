@@ -1,149 +1,131 @@
 import { Router } from 'express';
+import type Stripe from 'stripe';
 import { requireAuth, type AuthedRequest } from '../middleware/auth.js';
 import { asyncHandler, ApiError } from '../middleware/error.js';
-import { queryOne } from '../db.js';
-import {
-  resolvePaymentProvider,
-  creditTopup,
-  configuredProviderName,
-  type PaymentIntent,
-} from '../utils/payments.js';
-
-/**
- * External payments router (Dec 2026 gap fix #1).
- *
- *  POST /payments/topup    — authenticated. Creates a payment intent with the
- *                            active provider (mock or stripe) and returns it.
- *  POST /payments/webhook  — provider-facing. Verifies the webhook payload
- *                            and credits the wallet EXACTLY ONCE per intent.
- *
- * Ledger consistency: every credit goes through creditTopup() → the
- * existing wallet_topup() SECURITY DEFINER function, which updates
- * wallets.balance and appends the wallet_transactions row (type='topup')
- * in one transaction — identical to the legacy /rpc/wallet_topup path.
- *
- * Idempotency: the webhook handler checks payment_intents.status BEFORE
- * crediting and flips it to 'succeeded' in the same UPDATE ... WHERE
- * status <> 'succeeded' guard, so replays are no-ops.
- *
- * Demo mode: resolvePaymentProvider() forces the mock provider whenever
- * app_settings.demo_mode is on, regardless of PAYMENTS_PROVIDER.
- */
+import { queryOne, withUser } from '../db.js';
+import { config } from '../config.js';
+import { getIntent, stripeClient, reconcileSession, checkSession } from '../utils/payments.js';
 
 const router = Router();
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Amount bounds — mirror the wallet_topup() SQL CHECK (0 < amount <= 10000). */
-const MIN_TOPUP = 0.01;
-const MAX_TOPUP = 10000;
-
-function parseAmount(raw: unknown): number {
-  const amount = Number(raw);
-  if (!Number.isFinite(amount)) throw new ApiError(400, 'amount must be a number');
-  if (amount < MIN_TOPUP || amount > MAX_TOPUP) {
-    throw new ApiError(400, `amount must be between ${MIN_TOPUP} and ${MAX_TOPUP}`);
+router.post('/topup', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
+  const stripe = stripeClient();
+  if (!process.env.STRIPE_WEBHOOK_SECRET?.startsWith('whsec_')) throw new ApiError(503, 'Stripe webhook secret is missing');
+  const amount = Number(req.body?.amount);
+  const cents = Math.round(amount * 100);
+  if (!Number.isFinite(amount) || amount < 0.5 || amount > 10000 || Math.abs(amount * 100 - cents) > 0.000001) {
+    throw new ApiError(400, 'Enter an amount between $0.50 and $10,000 with at most two decimals');
   }
-  // Round to cents — the ledger column is NUMERIC and Stripe wants integer cents.
-  return Math.round(amount * 100) / 100;
-}
-
-// ---------------------------------------------------------------------------
-// POST /payments/topup
-// ---------------------------------------------------------------------------
-router.post(
-  '/topup',
-  requireAuth,
-  asyncHandler(async (req: AuthedRequest, res) => {
-    const amount = parseAmount(req.body?.amount);
-    const { provider, demoMode } = await resolvePaymentProvider();
-
-    const intent = await provider.createIntent({
-      userId: req.user!.id,
-      amount,
-      currency: typeof req.body?.currency === 'string' ? req.body.currency : 'USD',
-      // The provider never touches the ledger itself; the route owns the
-      // single credit path (used by the stripe webhook flow).
-      credit: async (intentId, creditedAmount, _providerChargeId, _externalId) => {
-        await creditTopup(req.user!.id, creditedAmount);
-        await queryOne(
-          `UPDATE payment_intents SET status = 'succeeded', updated_at = now() WHERE id = $1`,
-          [intentId],
-        );
+  const uid = req.user!.id;
+  const wallet = await withUser(uid, async (db) => {
+    const { rows } = await db.query<{ currency: string }>('SELECT currency FROM public.wallets WHERE user_id=$1', [uid]);
+    return rows[0];
+  });
+  if (wallet && wallet.currency.toUpperCase() !== 'USD') throw new ApiError(400, 'This assignment supports USD wallets only');
+  const row = await queryOne<{ id: string }>(
+    `INSERT INTO public.payment_intents(user_id,provider,amount,currency,status)
+     VALUES($1,'stripe',$2,'USD','pending') RETURNING id`, [uid, cents / 100],
+  );
+  if (!row) throw new Error('Could not create payment intent');
+  const id = row.id;
+  const app = config.appUrl.replace(/\/$/, '');
+  let session: Stripe.Checkout.Session | undefined;
+  try {
+    session = await stripe.checkout.sessions.create(
+      {
+        mode: "payment",
+        allowed_payment_method_types: ["card"],
+        client_reference_id: id,
+        metadata: { intent_id: id, user_id: uid },
+        payment_intent_data: { metadata: { intent_id: id, user_id: uid } },
+        line_items: [
+          {
+            price_data: {
+              currency: "usd",
+              unit_amount: cents,
+              product_data: { name: "MXInsta wallet top-up" },
+            },
+            quantity: 1,
+          },
+        ],
+        success_url: `${app}/wallet?payment=success&intent_id=${id}`,
+        cancel_url: `${app}/wallet?payment=cancelled&intent_id=${id}`,
       },
-    });
-
-    res.status(201).json({
-      ok: true,
-      provider: provider.name,
-      configured_provider: configuredProviderName(),
-      demo_mode: demoMode,
-      intent: {
-        id: intent.id,
-        amount: intent.amount,
-        currency: intent.currency,
-        status: intent.status,
-        provider_charge_id: intent.providerChargeId,
-        // Mock only: the client redeems this at /payments/webhook to credit.
-        client_secret: intent.clientSecret ?? null,
-      },
-    });
-  }),
-);
-
-// ---------------------------------------------------------------------------
-// POST /payments/webhook
-// ---------------------------------------------------------------------------
-router.post(
-  '/webhook',
-  asyncHandler(async (req: AuthedRequest, res) => {
-    const { provider } = await resolvePaymentProvider();
-    // Raw bytes for HMAC verification (express.json may have parsed the body
-    // already; utils/payments.ts re-reads req.body's raw form when present).
-    const rawBody: Buffer = (req as any).rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
-    const verification = await provider.verifyWebhook(rawBody, req.headers as any);
-
-    if (!verification.ok) {
-      throw new ApiError(400, verification.reason ?? 'webhook verification failed');
-    }
-    if (!verification.intentId) {
-      // Verified but nothing to credit (e.g. a non-checkout stripe event).
-      res.json({ ok: true, credited: false, type: verification.type ?? null });
-      return;
-    }
-
-    const intent = await queryOne<{ id: string; user_id: string; amount: string; status: string }>(
-      'SELECT id, user_id, amount, status FROM payment_intents WHERE id = $1',
-      [verification.intentId],
+      { idempotencyKey: `mxinsta-topup-${id}` },
     );
-    if (!intent) throw new ApiError(404, 'unknown intent');
+    if (!session.url) throw new Error('Missing Stripe checkout URL');
+    await queryOne('UPDATE public.payment_intents SET provider_charge_id=$2, updated_at=now() WHERE id=$1 RETURNING id', [id, session.id]);
+    res.status(201).json({ ok: true, provider: 'stripe', intent: { id, amount: cents / 100, currency: 'USD', status: 'pending', checkout_url: session.url } });
+  } catch (error) {
+    if (session?.id) { try { await stripe.checkout.sessions.expire(session.id); } catch { /* session never returned to the browser */ } }
+    await queryOne("UPDATE public.payment_intents SET status='failed',updated_at=now() WHERE id=$1 AND status='pending' RETURNING id", [id]);
+    console.error('[stripe] Checkout creation failed:', error instanceof Error ? error.message : 'Unknown error');
+    throw new ApiError(502, 'Could not start Stripe Checkout. Check the server configuration and try again.');
+  }
+}));
 
-    if (intent.status === 'succeeded' || verification.alreadyProcessed) {
-      // Replay / duplicate delivery — acknowledge without crediting again.
-      res.json({ ok: true, credited: false, already_processed: true, intent_id: intent.id });
-      return;
+router.get('/status/:id', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
+  if (!uuid.test(req.params.id)) throw new ApiError(400, 'Invalid payment ID');
+  const intent = await getIntent(req.params.id, req.user!.id);
+  if (!intent) throw new ApiError(404, 'Payment not found');
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ id: intent.id, status: intent.status, amount: Number(intent.amount), currency: intent.currency });
+}));
+
+// Return from Checkout is NOT proof of payment. The server retrieves the session
+// from Stripe and runs the same verified, locked reconciliation as the webhook.
+router.post('/confirm/:id', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
+  if (!uuid.test(req.params.id)) throw new ApiError(400, 'Invalid payment ID');
+  const intent = await getIntent(req.params.id, req.user!.id);
+  if (!intent || !intent.provider_charge_id) throw new ApiError(404, 'Payment not found');
+  const session = await stripeClient().checkout.sessions.retrieve(intent.provider_charge_id);
+  checkSession(intent, session);
+  res.json(await reconcileSession(session));
+}));
+
+router.post('/cancel/:id', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
+  if (!uuid.test(req.params.id)) throw new ApiError(400, 'Invalid payment ID');
+  const intent = await getIntent(req.params.id, req.user!.id);
+  if (!intent || !intent.provider_charge_id) throw new ApiError(404, 'Payment not found');
+  const stripe = stripeClient();
+  let session = await stripe.checkout.sessions.retrieve(intent.provider_charge_id);
+  checkSession(intent, session);
+  if (session.status === 'open') {
+    try { session = await stripe.checkout.sessions.expire(session.id); }
+    catch { session = await stripe.checkout.sessions.retrieve(session.id); }
+  }
+  res.json(await reconcileSession(session));
+}));
+
+router.post('/webhook', asyncHandler(async (req, res) => {
+  const stripe = stripeClient();
+  const secret = process.env.STRIPE_WEBHOOK_SECRET;
+  const signature = req.headers['stripe-signature'];
+  const raw = (req as typeof req & { rawBody?: Buffer }).rawBody;
+  if (!secret || typeof signature !== 'string' || !raw) throw new ApiError(400, 'Missing Stripe signature or raw body');
+  let event: Stripe.Event;
+  try { event = stripe.webhooks.constructEvent(raw, signature, secret); }
+  catch { throw new ApiError(400, 'Invalid Stripe webhook signature'); }
+  if (event.livemode) throw new ApiError(400, 'Live events are not accepted');
+  const accepted = ['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.async_payment_failed', 'checkout.session.expired'];
+  if (accepted.includes(event.type)) {
+    const session = event.data.object as Stripe.Checkout.Session;
+    const result = await reconcileSession(session, event.id, event.type === 'checkout.session.async_payment_failed');
+    return res.json({ ok: true, result });
+  }
+  // A card decline is retryable inside Checkout. Record it without terminating
+  // the session or adding money; a later successful attempt may still complete.
+  if (event.type === 'payment_intent.payment_failed') {
+    const payment = event.data.object as Stripe.PaymentIntent;
+    const id = payment.metadata?.intent_id;
+    if (id && uuid.test(id)) {
+      await queryOne(`UPDATE public.payment_intents SET metadata=metadata || jsonb_build_object('last_failure', $2::text),updated_at=now()
+        WHERE id=$1 AND provider='stripe' AND user_id::text=$3 AND status='pending' RETURNING id`,
+        [id, payment.last_payment_error?.code ?? 'payment_failed', payment.metadata?.user_id ?? '']);
     }
-    if (intent.status !== 'pending') {
-      throw new ApiError(409, `intent is ${intent.status}, cannot credit`);
-    }
+  }
+  res.json({ ok: true });
+}));
 
-    // Credit exactly once: the guarded UPDATE claims the intent BEFORE the
-    // ledger write, so two concurrent deliveries can never double-credit.
-    const claimed = await queryOne<{ id: string }>(
-      `UPDATE payment_intents SET status = 'succeeded', updated_at = now()
-        WHERE id = $1 AND status = 'pending'
-        RETURNING id`,
-      [intent.id],
-    );
-    if (!claimed) {
-      res.json({ ok: true, credited: false, already_processed: true, intent_id: intent.id });
-      return;
-    }
-
-    const amount = Number(intent.amount);
-    const balance = await creditTopup(intent.user_id, amount);
-    res.json({ ok: true, credited: true, intent_id: intent.id, amount, balance });
-  }),
-);
-
-/** Exported for index.ts mounting type-safety checks. */
-export type { PaymentIntent };
 export default router;

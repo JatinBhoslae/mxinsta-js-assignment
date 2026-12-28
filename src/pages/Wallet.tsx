@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
-import { useWallet, useWalletTransactions, useTopUp, useCreatorEarnings } from '@/hooks/useWallet';
+import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { useWallet, useWalletTransactions, useTopUp, useCreatorEarnings, paymentRequest } from '@/hooks/useWallet';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -26,6 +28,40 @@ const Wallet: React.FC = () => {
   const { data: earnings = [] } = useCreatorEarnings();
   const topup = useTopUp();
   const [amount, setAmount] = useState('25');
+  const [params, setParams] = useSearchParams();
+  const qc = useQueryClient();
+  const returned = params.get('payment');
+  const intentId = params.get('intent_id');
+  const [paymentStatus, setPaymentStatus] = useState('');
+  useEffect(() => {
+    if (!intentId || !['success', 'cancelled'].includes(returned ?? '')) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    setPaymentStatus('Verifying payment with Stripe…');
+    const finish = (status: string) => {
+      if (!active) return;
+      if (status === 'succeeded') {
+        setPaymentStatus('Payment successful. Wallet credited.');
+        qc.invalidateQueries({ queryKey: ['wallet'] });
+        qc.invalidateQueries({ queryKey: ['wallet-txns'] });
+      } else if (status === 'cancelled' || status === 'failed') {
+        setPaymentStatus(`Payment ${status}. No money was added.`);
+      } else return false;
+      return true;
+    };
+    const poll = async (remaining: number) => {
+      try {
+        const data = await paymentRequest(`/status/${intentId}`);
+        if (!active || finish(data.status)) return;
+        if (remaining > 0) timer = setTimeout(() => void poll(remaining - 1), 2000);
+        else setPaymentStatus('Payment pending. Refresh later to verify the final status.');
+      } catch (e) { if (active) setPaymentStatus(e instanceof Error ? e.message : 'Could not verify payment'); }
+    };
+    void paymentRequest(`/${returned === 'cancelled' ? 'cancel' : 'confirm'}/${intentId}`, 'POST')
+      .then((data) => { if (active && !finish(data?.status)) void poll(15); })
+      .catch(() => { if (active) void poll(15); });
+    return () => { active = false; if (timer) clearTimeout(timer); };
+  }, [intentId, returned, qc]);
 
   const totalEarnings = earnings.reduce((s, e) => s + Number(e.amount), 0);
   const pendingPayout = earnings.filter(e => e.status === 'pending').reduce((s, e) => s + Number(e.amount), 0);
@@ -37,6 +73,10 @@ const Wallet: React.FC = () => {
         <h1 className="text-2xl font-bold">Wallet</h1>
       </header>
 
+      {paymentStatus && <Card className="p-4 flex items-center justify-between gap-2" role="status">
+        <span>{paymentStatus}</span>
+        <Button variant="ghost" size="sm" onClick={() => { setPaymentStatus(''); setParams({}, { replace: true }); }}>Dismiss</Button>
+      </Card>}
       <Card className="p-6 bg-gradient-to-br from-primary/10 to-primary/5">
         <div className="text-sm text-muted-foreground">Available balance</div>
         <div className="text-4xl font-bold mt-1">
@@ -49,11 +89,12 @@ const Wallet: React.FC = () => {
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
             className="max-w-[160px]"
-            min={1}
+            min={0.5}
+            step="0.01"
             max={10000}
           />
-          <Button onClick={() => topup.mutate(Number(amount))} disabled={topup.isPending}>
-            Top up (simulated)
+          <Button onClick={() => topup.mutate(Number(amount))} disabled={topup.isPending || Number(amount) < 0.5 || Number(amount) > 10000 || !Number.isFinite(Number(amount))}>
+            {topup.isPending ? 'Opening Checkout…' : 'Top up with Stripe'}
           </Button>
         </div>
       </Card>

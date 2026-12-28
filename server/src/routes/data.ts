@@ -2184,7 +2184,7 @@ const RLS_LEGACY_TABLES = new Set(['collections', 'audio_tracks']);
 // SEC-1: tables whose rows are system/auth-owned — the generic PATCH/POST/
 // DELETE paths must hard-deny them (account-takeover surface: password_hash,
 // balance, payout_status are all writable without this).
-const DENY_WRITE_TABLES = new Set(['users', 'order_fees', 'user_roles', 'admin_audit_log']);
+const DENY_WRITE_TABLES = new Set(['users', 'order_fees', 'user_roles', 'admin_audit_log', 'wallets', 'wallet_transactions', 'payment_intents']);
 // SEC-4: subscriptions are created/cancelled exclusively through the
 // subscribe_to_creator / cancel_subscription RPCs — the generic paths allowed
 // free active subs and cancelled→active flips.
@@ -2923,6 +2923,7 @@ router.delete(
   requireAuth,
   asyncHandler(async (req: AuthedRequest, res) => {
     const table = req.params.table;
+    if (['wallets', 'wallet_transactions', 'payment_intents'].includes(table)) throw new ApiError(403, 'Payment ledger is not writable through the generic API');
     const { where, params } = parseFilters(req.query as any);
     if (where.length === 0) throw new ApiError(400, 'Delete requires at least one filter');
     // RLS-scoped tables (USER_SCOPED + RLS-on legacy like collections) delete
