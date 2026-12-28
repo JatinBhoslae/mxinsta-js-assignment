@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">MXInsta</string>
+    <string name="title_activity_main">MXInsta</string>
+    <string name="package_name">com.mxinsta.app</string>
+    <string name="custom_url_scheme">com.mxinsta.app</string>
+</resources>

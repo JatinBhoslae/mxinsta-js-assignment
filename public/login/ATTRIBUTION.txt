@@ -1,0 +1,31 @@
+MXInsta login collage photos
+These images are stored locally so the login page does not depend on a live CDN.
+
+All photos below are from Unsplash and are used under the Unsplash License:
+https://unsplash.com/license
+Unsplash photos are free to use, including commercially, without permission.
+
+Files and the direct image URLs used at download time:
+
+- weekend-moment.jpg
+  https://images.unsplash.com/photo-1511988617509-a57c8a288659
+
+- woman-portrait.jpg
+  https://images.unsplash.com/photo-1494790108377-be9c29b29330
+
+- man-portrait.jpg
+  https://images.unsplash.com/photo-1500648767791-00dcc994a43e
+
+- group-friends.jpg
+  https://images.unsplash.com/photo-1491438590914-bc09fcaaf77a
+
+- selfie-smile.jpg
+  https://images.unsplash.com/photo-1517841905240-472988babdf9
+
+- friends-outdoor.jpg
+  https://images.unsplash.com/photo-1529333166437-7750a6dd5a70
+
+- food-bowl.jpg
+  https://images.unsplash.com/photo-1546069901-ba9599a7e63c
+
+Emoji, heart, and reaction bubbles on the login collage are original CSS/SVG, not third-party sticker artwork.
