@@ -194,7 +194,7 @@ export const useRaiseHand = () => {
 export const useRespondGuest = () => {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async ({ roomId, guestId, action }: { roomId: string; guestId?: string; action: 'accept' | 'decline' | 'leave' }) =>
+    mutationFn: async ({ roomId, guestId, action }: { roomId: string; guestId?: string; action: 'accept' | 'decline' | 'leave' | 'remove' }) =>
       roomFetch(`${roomId}/respond`, {
         method: 'POST',
         body: JSON.stringify({ guest_id: guestId, action }),
@@ -312,3 +312,16 @@ export const useLinkedAccounts = () => {
     unlinkAccount: (id: string) => unlinkAccount.mutate(id),
   };
 };
+
+export interface LiveRoomChatMessage { id: string; user_id: string; username: string; text: string; created_at: string }
+export function useLiveRoomChat(roomId: string | undefined, active: boolean) {
+  return useQuery({ queryKey: ['live-room-chat', roomId],
+    queryFn: () => roomFetch<LiveRoomChatMessage[]>(`${roomId}/chat`),
+    enabled: !!roomId && active, refetchInterval: 2000 });
+}
+export function useSendLiveRoomChat() {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: ({ roomId, text }: { roomId: string; text: string }) =>
+    roomFetch(`${roomId}/chat`, { method: 'POST', body: JSON.stringify({ text }) }),
+    onSuccess: (_d, v) => qc.invalidateQueries({ queryKey: ['live-room-chat', v.roomId] }) });
+}

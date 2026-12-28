@@ -1846,6 +1846,27 @@ router.get(
   }),
 );
 
+// Live Rooms have their own chat table (regular live_chat_messages references live_streams).
+router.get('/live-rooms/:id/chat', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
+  const { room } = await liveRoomRole(req.params.id, req.user!.id);
+  if (room.status !== 'live') throw new ApiError(409, 'Room is not live');
+  const rows = await query(`SELECT m.id, m.user_id, m.text, m.created_at, p.username
+    FROM public.live_room_chat_messages m JOIN public.profiles p ON p.user_id = m.user_id
+    WHERE m.room_id = $1 ORDER BY m.created_at DESC, m.id DESC LIMIT 50`, [req.params.id]);
+  res.json(rows.reverse());
+}));
+router.post('/live-rooms/:id/chat', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
+  const { room } = await liveRoomRole(req.params.id, req.user!.id);
+  if (room.status !== 'live') throw new ApiError(409, 'Room is not live');
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  if (!text || text.length > 500) throw new ApiError(400, 'Message must be 1–500 characters');
+  const rows = await query(`INSERT INTO public.live_room_chat_messages (room_id, user_id, text)
+    SELECT id, $2, $3 FROM public.live_rooms WHERE id = $1 AND status = 'live' RETURNING id`,
+    [req.params.id, req.user!.id, text]);
+  if (!rows.length) throw new ApiError(409, 'Room is not live');
+  res.status(201).json(rows[0]);
+}));
+
 // --- CONNECTED APPS (wave-b BUILD 4) ----------------------------------------
 // Third-party/OAuth-style connections shown in AccountSettings → "Connected
 // apps". Owner-scoped twice over: requireAuth + withUser (RLS quartet on
@@ -1976,8 +1997,8 @@ router.post(
   asyncHandler(async (req: AuthedRequest, res) => {
     const roomId = req.params.id;
     const { guest_id: guestId, action } = req.body ?? {};
-    if (!['accept', 'decline', 'leave'].includes(action)) {
-      throw new ApiError(400, "action must be 'accept', 'decline' or 'leave'");
+    if (!['accept', 'decline', 'leave', 'remove'].includes(action)) {
+      throw new ApiError(400, "action must be 'accept', 'decline', 'leave' or 'remove'");
     }
 
     if (action === 'leave') {
@@ -1991,9 +2012,18 @@ router.post(
       return res.json(rows[0] ?? null);
     }
 
-    const { role } = await liveRoomRole(roomId, req.user!.id);
+    const { room, role } = await liveRoomRole(roomId, req.user!.id);
     if (role !== 'host') throw new ApiError(403, 'Only the host can respond to guest requests');
+    if (room.status !== 'live') throw new ApiError(409, 'Room is not live');
     if (!guestId || typeof guestId !== 'string') throw new ApiError(400, 'guest_id is required');
+
+    if (action === 'remove') {
+      const rows = await query(
+        `UPDATE live_room_guests SET state = 'removed', joined_at = NULL WHERE room_id = $1 AND user_id = $2 AND state = 'accepted' RETURNING *`,
+        [roomId, guestId],
+      );
+      return res.json(rows[0] ?? null);
+    }
 
     const pending = await queryOne<{ id: string; user_id: string }>(
       `SELECT id, user_id FROM live_room_guests WHERE room_id = $1 AND user_id = $2 AND state = 'pending'`,
@@ -2184,7 +2214,7 @@ const RLS_LEGACY_TABLES = new Set(['collections', 'audio_tracks']);
 // SEC-1: tables whose rows are system/auth-owned — the generic PATCH/POST/
 // DELETE paths must hard-deny them (account-takeover surface: password_hash,
 // balance, payout_status are all writable without this).
-const DENY_WRITE_TABLES = new Set(['users', 'order_fees', 'user_roles', 'admin_audit_log', 'wallets', 'wallet_transactions', 'payment_intents']);
+const DENY_WRITE_TABLES = new Set(['users', 'order_fees', 'user_roles', 'admin_audit_log', 'wallets', 'wallet_transactions', 'payment_intents', 'live_room_guests']);
 // SEC-4: subscriptions are created/cancelled exclusively through the
 // subscribe_to_creator / cancel_subscription RPCs — the generic paths allowed
 // free active subs and cancelled→active flips.
@@ -2923,6 +2953,7 @@ router.delete(
   requireAuth,
   asyncHandler(async (req: AuthedRequest, res) => {
     const table = req.params.table;
+    if (table === 'live_room_guests' || table === 'live_room_chat_messages') throw new ApiError(403, 'Use the dedicated live room routes');
     if (['wallets', 'wallet_transactions', 'payment_intents'].includes(table)) throw new ApiError(403, 'Payment ledger is not writable through the generic API');
     const { where, params } = parseFilters(req.query as any);
     if (where.length === 0) throw new ApiError(400, 'Delete requires at least one filter');

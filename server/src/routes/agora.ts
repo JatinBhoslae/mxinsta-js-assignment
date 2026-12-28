@@ -21,26 +21,28 @@ router.post('/token', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const uid = req.user!.id;
     const live = await withUser(uid, async (client) => {
-      const { rows } = await client.query<{ host_id: string; status: string }>(
+      const { rows } = await client.query<{ host_id: string; status: string; accepted_guest?: boolean }>(
         type === 'room'
-          ? 'SELECT host_id, status FROM public.live_rooms WHERE id = $1'
+          ? `SELECT r.host_id, r.status, EXISTS (SELECT 1 FROM public.live_room_guests g WHERE g.room_id = r.id AND g.user_id = $2 AND g.state = 'accepted') AS accepted_guest FROM public.live_rooms r WHERE r.id = $1`
           : 'SELECT creator_id AS host_id, status FROM public.live_streams WHERE id = $1',
-        [liveId],
+        type === 'room' ? [liveId, uid] : [liveId],
       );
       return rows[0];
     });
     if (!live) return res.status(404).json({ error: 'Live not found' });
     if (live.status !== 'live') return res.status(409).json({ error: 'This live has ended or has not started' });
     const isHost = live.host_id === uid;
+    const isGuest = type === 'room' && !isHost && live.accepted_guest === true;
     const channel = `${type}-${liveId.toLowerCase()}`;
-    const expiresIn = 3600;
+    // Keep guest credentials short-lived; removed guests cannot renew publishing privileges.
+    const expiresIn = isGuest ? 300 : 3600;
     const token = RtcTokenBuilder.buildTokenWithUserAccount(
       appId, certificate, channel, uid,
-      isHost ? RtcRole.PUBLISHER : RtcRole.SUBSCRIBER,
+      isHost || isGuest ? RtcRole.PUBLISHER : RtcRole.SUBSCRIBER,
       expiresIn, expiresIn,
     );
     if (!token) throw new Error('Empty Agora token');
-    return res.json({ appId, channel, uid, token, role: isHost ? 'host' : 'audience', expiresIn });
+    return res.json({ appId, channel, uid, token, role: isHost ? 'host' : isGuest ? 'guest' : 'audience', expiresIn });
   } catch (error) {
     console.error('[agora] Token generation failed:', error instanceof Error ? error.message : 'Unknown error');
     return res.status(500).json({ error: 'Could not generate live streaming token' });

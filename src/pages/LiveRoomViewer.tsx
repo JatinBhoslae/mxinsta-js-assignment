@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Mic, MicOff, Hand, Users, Radio, VideoOff, Check, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -18,6 +18,7 @@ import { useAgoraLive } from '@/hooks/useAgoraLive';
 import { useLivePlayback } from '@/hooks/useLivePlayback';
 import { useLivePresence } from '@/hooks/useLive';
 import { LiveMediaControls } from '@/components/live/LiveMediaControls';
+import { GuestAudio, LiveRoomChat } from '@/components/live/LiveRoomExtras';
 import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 
@@ -52,9 +53,14 @@ const LiveRoomViewer: React.FC = () => {
   const iAmAcceptedGuest = !!user && acceptedGuests.some((g) => g.user_id === user.id);
   const iAmPending = !!user && pendingGuests.some((g) => g.user_id === user.id);
 
-  const rtc = useAgoraLive(id, !!user && !!isLive, isHost, 'room');
+  const rtc = useAgoraLive(id, !!user && !!isLive && (isHost || guests.isSuccess), isHost, 'room', !isHost && iAmAcceptedGuest, room?.host_id);
   const playback = useLivePlayback(isHost ? rtc.localStream : rtc.remoteStream, !!isLive, isHost);
   const { videoRef, audioBlocked } = playback;
+  const hostHasVideo = !!rtc.remoteStream?.getVideoTracks().length;
+  const [hostVideoSeen, setHostVideoSeen] = useState(false);
+  useEffect(() => { setHostVideoSeen(false); }, [id]);
+  useEffect(() => { if (hostHasVideo) setHostVideoSeen(true); }, [id, hostHasVideo]);
+  const guestAudio = rtc.guestAudio.filter(a => acceptedGuests.some(g => g.user_id === a.uid));
   const listenerCount = useLivePresence(isLive && id && user ? `room-${id}` : undefined, room?.host_id);
 
   // Guest-queue fanout: the host broadcasts guest-joined/guest-removed on
@@ -89,12 +95,14 @@ const LiveRoomViewer: React.FC = () => {
     });
   };
 
-  const handleRespond = (g: LiveRoomGuest, action: 'accept' | 'decline' | 'leave') => {
+  const handleRespond = (g: LiveRoomGuest, action: 'accept' | 'decline' | 'leave' | 'remove') => {
     if (!id) return;
     respond.mutate(
       { roomId: id, guestId: g.user_id, action },
       {
         onSuccess: () => {
+          if (action === 'leave' && g.user_id === user?.id) rtc.stop();
+          void guests.refetch();
           broadcastGuest(action === 'accept' ? 'guest-joined' : 'guest-removed', { user_id: g.user_id });
         },
         onError: (e: Error) => toast({ title: 'Action failed', description: e?.message, variant: 'destructive' }),
@@ -181,7 +189,7 @@ const LiveRoomViewer: React.FC = () => {
             autoPlay
             playsInline
             muted={isHost || playback.soundMuted}
-            className={cn("absolute inset-0 w-full h-full object-contain", isHost && !rtc.cameraEnabled && "invisible")}
+            className={cn("absolute inset-0 w-full h-full object-contain", (isHost ? !rtc.cameraEnabled : !hostHasVideo) && "opacity-0")}
           />
         ) : (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#5000A0] via-black to-[#F05000]">
@@ -207,6 +215,16 @@ const LiveRoomViewer: React.FC = () => {
         {isLive && isHost && !rtc.cameraEnabled && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-white/70 pointer-events-none">
             <VideoOff className="w-10 h-10" /><p className="text-sm">Camera is off</p>
+          </div>
+        )}
+        {isLive && !isHost && !hostHasVideo && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-white/70 pointer-events-none px-6 text-center" role="status">
+            {rtc.connState === 'connected' && (hostVideoSeen || !!rtc.remoteStream?.getAudioTracks().length) ? <>
+              <VideoOff className="w-10 h-10" /><p className="text-sm font-semibold">Host camera is off or unavailable</p>
+              <p className="text-xs">You can still listen when the host microphone is on.</p>
+            </> : <>
+              <Radio className="w-9 h-9 animate-pulse" /><p className="text-sm">{rtc.connState === 'connected' ? 'Waiting for host video…' : 'Connecting to live room…'}</p>
+            </>}
           </div>
         )}
         {/* Participants row */}
@@ -238,6 +256,22 @@ const LiveRoomViewer: React.FC = () => {
       {/* Controls / hand-raise queue */}
       <div className="border-t border-white/10 bg-black px-4 py-3 space-y-3">
         {isLive && <LiveMediaControls isHost={isHost} rtc={rtc} playback={playback} />}
+        {isLive && guestAudio.map(a => <GuestAudio key={a.uid} track={a.track} muted={!isHost && playback.soundMuted} username={acceptedGuests.find(g => g.user_id === a.uid)?.username ?? 'guest'} />)}
+        {isLive && !isHost && iAmAcceptedGuest && (
+          <div className="flex flex-wrap justify-center items-center gap-2">
+            <Button type="button" size="sm" variant="secondary" disabled={rtc.connState !== 'connected' || rtc.mediaBusy} onClick={() => void rtc.toggleMic()} aria-pressed={rtc.micEnabled}>
+              {rtc.micEnabled ? <Mic className="w-4 h-4 mr-1" /> : <MicOff className="w-4 h-4 mr-1" />}
+              {rtc.micEnabled ? 'Mute mic' : 'Enable / unmute mic'}
+            </Button>
+            <span className="text-xs text-white/60">Guest speaker · audio only</span>
+          </div>
+        )}
+        {isHost && isLive && acceptedGuests.length > 0 && (
+          <div className="flex flex-wrap justify-center gap-2">
+            {acceptedGuests.map(g => <Button key={g.id} size="sm" variant="secondary" disabled={respond.isPending} onClick={() => handleRespond(g, 'remove')}>Remove @{g.username} from seat</Button>)}
+          </div>
+        )}
+        {isLive && id && user && <LiveRoomChat roomId={id} />}
         {/* Host: pending hand-raises */}
         {isHost && isLive && pendingGuests.length > 0 && (
           <div className="space-y-2">
