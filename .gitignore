@@ -1,5 +1,6 @@
+
 # Logs
-logs
+logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
@@ -8,39 +9,82 @@ pnpm-debug.log*
 lerna-debug.log*
 
 # Dependencies
-node_modules
+node_modules/
 
 # Build outputs
-dist
-dist-ssr
+dist/
+dist-ssr/
+build/
 *.local
 
-# Environment (private repo — .env files tracked)
-.env*.local
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Database backups
+*.sql.gz
+*.dump
+*.backup
+*.sql.bak
+db/dumps/
+
+# Credentials and private keys
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+service-account.json
 
 # Server uploads (disk storage)
-server/uploads
-uploads
+server/uploads/
+uploads/
+
+# TypeScript cache
+*.tsbuildinfo
+
+# Testing and coverage
+coverage/
+.nyc_output/
 
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
-.idea
-.DS_Store
+.idea/
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
 
+# Operating system files
+.DS_Store
+Thumbs.db
+__MACOSX/
+
 # Android build artifacts
-android/app/build
-android/.gradle
-android/capacitor-cordova-android-plugins/build
+android/app/build/
+android/.gradle/
+android/capacitor-cordova-android-plugins/build/
 android/local.properties
 
-# Capacitor
-android/app/src/main/assets/public
+# Android signing credentials
+*.jks
+*.keystore
+keystore.properties
 
-# Android APK build artifact
+# Capacitor
+android/app/src/main/assets/public/
+
+# Android APK build artifacts
 public/*.apk
+*.apk
+*.aab
+
+# Temporary files
+tmp/
+temp/
+.cache/
+*.tmp
