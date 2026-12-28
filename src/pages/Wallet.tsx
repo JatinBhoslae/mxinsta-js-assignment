@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { useWallet, useWalletTransactions, useTopUp, useCreatorEarnings, paymentRequest } from '@/hooks/useWallet';
+import { useWallet, useWalletTransactions, useTopUp, useCreatorEarnings, usePaymentHistory, paymentRequest } from '@/hooks/useWallet';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -27,6 +27,8 @@ const Wallet: React.FC = () => {
   const { data: txns = [] } = useWalletTransactions();
   const { data: earnings = [] } = useCreatorEarnings();
   const topup = useTopUp();
+  const { data: payments = [], isError: historyError } = usePaymentHistory();
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [amount, setAmount] = useState('25');
   const [params, setParams] = useSearchParams();
   const qc = useQueryClient();
@@ -40,6 +42,7 @@ const Wallet: React.FC = () => {
     setPaymentStatus('Verifying payment with Stripe…');
     const finish = (status: string) => {
       if (!active) return;
+      void qc.invalidateQueries({ queryKey: ['payment-history'] });
       if (status === 'succeeded') {
         setPaymentStatus('Payment successful. Wallet credited.');
         qc.invalidateQueries({ queryKey: ['wallet'] });
@@ -59,9 +62,29 @@ const Wallet: React.FC = () => {
     };
     void paymentRequest(`/${returned === 'cancelled' ? 'cancel' : 'confirm'}/${intentId}`, 'POST')
       .then((data) => { if (active && !finish(data?.status)) void poll(15); })
-      .catch(() => { if (active) void poll(15); });
+      .catch((error) => {
+        if (active) setPaymentStatus(error instanceof Error ? error.message : 'Could not verify payment. Please retry from Payment history.');
+      });
     return () => { active = false; if (timer) clearTimeout(timer); };
   }, [intentId, returned, qc]);
+
+  const cancelPending = async (id: string) => {
+    setCancellingId(id);
+    try {
+      const data = await paymentRequest(`/cancel/${id}`, 'POST');
+      setPaymentStatus(data.status === 'succeeded' ? 'Payment successful. Wallet credited.'
+        : data.status === 'cancelled' ? 'Payment cancelled. No money was added.'
+        : data.status === 'failed' ? 'Payment failed. No money was added.'
+        : 'Payment is still pending. Check again later.');
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['payment-history'] }),
+        qc.invalidateQueries({ queryKey: ['wallet'] }),
+        qc.invalidateQueries({ queryKey: ['wallet-txns'] }),
+      ]);
+    } catch (error) {
+      setPaymentStatus(error instanceof Error ? error.message : 'Cancellation failed. Please retry.');
+    } finally { setCancellingId(null); }
+  };
 
   const totalEarnings = earnings.reduce((s, e) => s + Number(e.amount), 0);
   const pendingPayout = earnings.filter(e => e.status === 'pending').reduce((s, e) => s + Number(e.amount), 0);
@@ -113,6 +136,7 @@ const Wallet: React.FC = () => {
       <Tabs defaultValue="txns">
         <TabsList>
           <TabsTrigger value="txns">Transactions</TabsTrigger>
+          <TabsTrigger value="payments">Payments</TabsTrigger>
           <TabsTrigger value="earnings">Earnings</TabsTrigger>
         </TabsList>
         <TabsContent value="txns" className="space-y-2 mt-4">
@@ -140,6 +164,23 @@ const Wallet: React.FC = () => {
               </Card>
             );
           })}
+        </TabsContent>
+        <TabsContent value="payments" className="space-y-2 mt-4">
+          {historyError && <p role="alert" className="text-sm text-destructive">Could not load payment history. Please refresh.</p>}
+          {!historyError && payments.length === 0 && <p className="text-sm text-muted-foreground text-center py-8">No Stripe payments yet.</p>}
+          {payments.map((p) => (
+            <Card key={p.id} className="p-3 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-medium">{Number(p.amount).toFixed(2)} {p.currency}</div>
+                <div className="text-xs text-muted-foreground">{format(new Date(p.created_at), 'MMM d, h:mm a')}</div>
+                {p.failure_reason && p.status !== 'succeeded' && <div className="text-xs text-destructive">Last attempt: {p.failure_reason.replace(/_/g, ' ')}{p.status === 'pending' ? ' (retryable)' : ''}</div>}
+              </div>
+              <div className="flex items-center gap-2">
+                <span className={p.status === 'succeeded' ? 'text-green-600 capitalize' : 'capitalize'}>{p.status}</span>
+                {p.status === 'pending' && p.has_session && <Button size="sm" variant="outline" disabled={cancellingId !== null} onClick={() => void cancelPending(p.id)}>{cancellingId === p.id ? 'Cancelling…' : 'Cancel'}</Button>}
+              </div>
+            </Card>
+          ))}
         </TabsContent>
         <TabsContent value="earnings" className="space-y-2 mt-4">
           {earnings.length === 0 && (

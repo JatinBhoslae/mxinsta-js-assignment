@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Mic, MicOff, Hand, Users, Radio, VideoOff, Check, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -15,6 +15,9 @@ import {
   type LiveRoomGuest,
 } from '@/hooks/useLiveRooms';
 import { useAgoraLive } from '@/hooks/useAgoraLive';
+import { useLivePlayback } from '@/hooks/useLivePlayback';
+import { useLivePresence } from '@/hooks/useLive';
+import { LiveMediaControls } from '@/components/live/LiveMediaControls';
 import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 
@@ -50,16 +53,9 @@ const LiveRoomViewer: React.FC = () => {
   const iAmPending = !!user && pendingGuests.some((g) => g.user_id === user.id);
 
   const rtc = useAgoraLive(id, !!user && !!isLive, isHost, 'room');
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const [audioBlocked, setAudioBlocked] = useState(false);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !isLive) return;
-    video.srcObject = isHost ? rtc.localStream : rtc.remoteStream;
-    setAudioBlocked(false);
-    if (video.srcObject) video.play().catch(() => setAudioBlocked(true));
-  }, [isHost, isLive, rtc.localStream, rtc.remoteStream]);
+  const playback = useLivePlayback(isHost ? rtc.localStream : rtc.remoteStream, !!isLive, isHost);
+  const { videoRef, audioBlocked } = playback;
+  const listenerCount = useLivePresence(isLive && id && user ? `room-${id}` : undefined, room?.host_id);
 
   // Guest-queue fanout: the host broadcasts guest-joined/guest-removed on
   // live-room-<id>; everyone refreshes the (already polled) guest list.
@@ -184,8 +180,8 @@ const LiveRoomViewer: React.FC = () => {
             ref={videoRef}
             autoPlay
             playsInline
-            muted={isHost}
-            className="absolute inset-0 w-full h-full object-contain"
+            muted={isHost || playback.soundMuted}
+            className={cn("absolute inset-0 w-full h-full object-contain", isHost && !rtc.cameraEnabled && "invisible")}
           />
         ) : (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#5000A0] via-black to-[#F05000]">
@@ -208,6 +204,11 @@ const LiveRoomViewer: React.FC = () => {
           </div>
         )}
 
+        {isLive && isHost && !rtc.cameraEnabled && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-white/70 pointer-events-none">
+            <VideoOff className="w-10 h-10" /><p className="text-sm">Camera is off</p>
+          </div>
+        )}
         {/* Participants row */}
         {isLive && (
           <div className="absolute top-3 left-3 right-3 flex items-center gap-2 flex-wrap">
@@ -228,7 +229,7 @@ const LiveRoomViewer: React.FC = () => {
             ))}
             <div className="flex items-center gap-1 bg-black/50 backdrop-blur rounded-full px-2.5 py-1 text-xs text-white/80">
               <Users className="w-3.5 h-3.5" />
-              {room.listener_count ?? 0} listening
+              {listenerCount} listening
             </div>
           </div>
         )}
@@ -236,6 +237,7 @@ const LiveRoomViewer: React.FC = () => {
 
       {/* Controls / hand-raise queue */}
       <div className="border-t border-white/10 bg-black px-4 py-3 space-y-3">
+        {isLive && <LiveMediaControls isHost={isHost} rtc={rtc} playback={playback} />}
         {/* Host: pending hand-raises */}
         {isHost && isLive && pendingGuests.length > 0 && (
           <div className="space-y-2">
@@ -310,7 +312,7 @@ const LiveRoomViewer: React.FC = () => {
           <div className="text-center space-y-2 text-xs text-white/80">
             <p>{rtc.error || (audioBlocked ? 'Tap to play audio and video' : rtc.connState === 'disconnected' ? 'Disconnected' : 'Waiting for broadcast…')}</p>
             {(rtc.error || rtc.connState === 'disconnected') && <Button size="sm" onClick={rtc.retry}>Retry connection</Button>}
-            {audioBlocked && <Button size="sm" onClick={() => videoRef.current?.play().then(() => setAudioBlocked(false)).catch(() => {})}>Play stream</Button>}
+            {audioBlocked && <Button size="sm" onClick={() => void playback.play()}>Play stream</Button>}
           </div>
         )}
       </div>

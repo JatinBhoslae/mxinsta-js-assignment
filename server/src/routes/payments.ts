@@ -65,6 +65,21 @@ router.post('/topup', requireAuth, asyncHandler(async (req: AuthedRequest, res) 
   }
 }));
 
+// Return only this user's payment summaries; never expose Stripe client secrets.
+router.get('/history', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
+  const rows = await withUser(req.user!.id, async (db) => {
+    const result = await db.query(
+      `SELECT id, provider, amount, currency, status, created_at,
+              metadata->>'last_failure' AS failure_reason,
+              (provider_charge_id IS NOT NULL) AS has_session
+       FROM public.payment_intents WHERE user_id=$1 AND provider='stripe'
+       ORDER BY created_at DESC LIMIT 50`, [req.user!.id]);
+    return result.rows;
+  });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(rows);
+}));
+
 router.get('/status/:id', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
   if (!uuid.test(req.params.id)) throw new ApiError(400, 'Invalid payment ID');
   const intent = await getIntent(req.params.id, req.user!.id);
@@ -91,11 +106,21 @@ router.post('/cancel/:id', requireAuth, asyncHandler(async (req: AuthedRequest, 
   const stripe = stripeClient();
   let session = await stripe.checkout.sessions.retrieve(intent.provider_charge_id);
   checkSession(intent, session);
-  if (session.status === 'open') {
+  if (session.status === 'open' && session.payment_status !== 'paid') {
     try { session = await stripe.checkout.sessions.expire(session.id); }
-    catch { session = await stripe.checkout.sessions.retrieve(session.id); }
+    catch (error) {
+      // A concurrent payment or expiry may have closed the session. Recheck
+      // Stripe before deciding whether cancellation actually succeeded.
+      session = await stripe.checkout.sessions.retrieve(session.id);
+      if (session.status === 'open') {
+        console.error('[stripe] Could not expire session:', error instanceof Error ? error.message : 'Unknown error');
+        throw new ApiError(502, 'Stripe could not cancel this checkout. Please retry cancellation.');
+      }
+    }
   }
-  res.json(await reconcileSession(session));
+  const result = await reconcileSession(session);
+  if (!result) throw new ApiError(404, 'Payment not found');
+  res.json(result);
 }));
 
 router.post('/webhook', asyncHandler(async (req, res) => {
@@ -110,7 +135,18 @@ router.post('/webhook', asyncHandler(async (req, res) => {
   if (event.livemode) throw new ApiError(400, 'Live events are not accepted');
   const accepted = ['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.async_payment_failed', 'checkout.session.expired'];
   if (accepted.includes(event.type)) {
-    const session = event.data.object as Stripe.Checkout.Session;
+    const snapshot = event.data.object as Stripe.Checkout.Session;
+    // Ignore other applications' Checkout events on the shared test account.
+    const id = snapshot.metadata?.intent_id;
+    if (!id || !uuid.test(id)) return res.json({ ok: true });
+    const intent = await getIntent(id);
+    if (!intent) return res.json({ ok: true });
+    if (!intent.provider_charge_id || intent.provider_charge_id !== snapshot.id) {
+      throw new ApiError(409, 'Stripe session has not been linked to this payment');
+    }
+    // The CLI may deliver old API-version snapshots. Retrieve the current
+    // session using the same SDK/API version used to create it.
+    const session = await stripe.checkout.sessions.retrieve(snapshot.id);
     const result = await reconcileSession(session, event.id, event.type === 'checkout.session.async_payment_failed');
     return res.json({ ok: true, result });
   }

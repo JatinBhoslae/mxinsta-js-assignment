@@ -33,6 +33,8 @@ import {
   type LiveLikeEvent,
 } from '@/hooks/useLive';
 import { useAgoraLive } from '@/hooks/useAgoraLive';
+import { useLivePlayback } from '@/hooks/useLivePlayback';
+import { LiveMediaControls } from '@/components/live/LiveMediaControls';
 import { useMyProducts } from '@/hooks/useProducts';
 import { GiftPicker } from '@/components/monetization/GiftPicker';
 import { useTotalTips, useSendTip, useLiveTips } from '@/hooks/useLiveTips';
@@ -98,21 +100,12 @@ const LiveViewer: React.FC = () => {
 
   // Agora media only; existing chat, likes and database lifecycle remain unchanged.
   const rtc = useAgoraLive(id, !!user && !!live && !isEnded, isHost);
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const playback = useLivePlayback(isHost ? rtc.localStream : rtc.remoteStream, !!live && !isEnded, isHost);
+  const { videoRef, audioBlocked } = playback;
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const [replayUrl, setReplayUrl] = useState<string | null>(null);
   const [uploadingReplay, setUploadingReplay] = useState(false);
-
-  // Native video keeps the existing layout and allows a user gesture if autoplay is blocked.
-  const [audioBlocked, setAudioBlocked] = useState(false);
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || isEnded) return;
-    video.srcObject = isHost ? rtc.localStream : rtc.remoteStream;
-    setAudioBlocked(false);
-    if (video.srcObject) video.play().catch(() => setAudioBlocked(true));
-  }, [isHost, isEnded, rtc.localStream, rtc.remoteStream]);
 
   // Host: record for replay.
   useEffect(() => {
@@ -272,14 +265,14 @@ const LiveViewer: React.FC = () => {
             ref={videoRef}
             autoPlay
             playsInline
-            muted={isHost}
-            className="absolute inset-0 w-full h-full object-cover bg-black"
+            muted={isHost || playback.soundMuted}
+            className={cn("absolute inset-0 w-full h-full object-cover bg-black", isHost && !rtc.cameraEnabled && "invisible")}
           />
           {(!rtc.localStream && isHost || !rtc.remoteStream && !isHost || rtc.error || audioBlocked || rtc.connState === 'disconnected') && (
             <div className="absolute inset-0 z-30 flex flex-col gap-3 items-center justify-center text-white text-sm px-8 text-center pointer-events-none">
               <p>{rtc.error || (audioBlocked ? 'Tap to play audio and video' : rtc.connState === 'disconnected' ? 'Disconnected from broadcast' : isHost ? 'Starting your broadcast…' : 'Waiting for host broadcast…')}</p>
               {(rtc.error || rtc.connState === 'disconnected') && <Button className="pointer-events-auto" onClick={rtc.retry}>Retry connection</Button>}
-              {audioBlocked && <Button className="pointer-events-auto" onClick={() => videoRef.current?.play().then(() => setAudioBlocked(false)).catch(() => {})}>Play stream</Button>}
+              {audioBlocked && <Button className="pointer-events-auto" onClick={() => void playback.play()}>Play stream</Button>}
             </div>
           )}
         </>
@@ -365,6 +358,11 @@ const LiveViewer: React.FC = () => {
         </div>
       </div>
 
+      {!isEnded && (
+        <div className="relative z-20 mx-3 mt-2 self-center bg-black/60 rounded-xl px-2 py-1">
+          <LiveMediaControls isHost={isHost} rtc={rtc} playback={playback} />
+        </div>
+      )}
       {/* Featured product */}
       {liveProducts.length > 0 && !isEnded && (
         <button

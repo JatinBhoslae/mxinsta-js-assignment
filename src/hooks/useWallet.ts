@@ -50,6 +50,27 @@ export async function paymentRequest(path: string, method = 'GET', body?: unknow
   return data;
 }
 
+export type StripePaymentSummary = {
+  id: string;
+  provider: string;
+  amount: string | number;
+  currency: string;
+  status: 'pending' | 'succeeded' | 'failed' | 'cancelled';
+  created_at: string;
+  failure_reason: string | null;
+  has_session: boolean;
+};
+
+export function usePaymentHistory() {
+  const { user } = useAuth();
+  return useQuery<StripePaymentSummary[]>({
+    queryKey: ['payment-history', user?.id],
+    queryFn: () => paymentRequest('/history'),
+    enabled: !!user?.id,
+    refetchInterval: 5000,
+  });
+}
+
 export function useTopUp() {
   return useMutation({
     mutationFn: async (amount: number) => {

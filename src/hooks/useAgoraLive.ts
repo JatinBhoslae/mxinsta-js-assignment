@@ -27,6 +27,13 @@ export function useAgoraLive(liveId: string | undefined, enabled: boolean, isHos
   const [connState, setConnState] = useState<State>('idle');
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [micEnabled, setMicEnabled] = useState(true);
+  const [cameraEnabled, setCameraEnabled] = useState(true);
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const [controlError, setControlError] = useState<string | null>(null);
+  const toggleRef = useRef<(kind: 'audio' | 'video') => Promise<void>>(async () => {});
+  const toggleMic = useCallback(() => toggleRef.current('audio'), []);
+  const toggleCamera = useCallback(() => toggleRef.current('video'), []);
   const stopRef = useRef<() => void>(() => {});
   const queue = useRef<Promise<void>>(Promise.resolve());
   const stop = useCallback(() => stopRef.current(), []);
@@ -35,6 +42,10 @@ export function useAgoraLive(liveId: string | undefined, enabled: boolean, isHos
   useEffect(() => {
     setLocalStream(null);
     setRemoteStream(null);
+    setMicEnabled(true);
+    setCameraEnabled(true);
+    setMediaBusy(false);
+    setControlError(null);
     setError(null);
     setConnState(enabled && liveId ? 'connecting' : 'idle');
     if (!enabled || !liveId) return;
@@ -42,6 +53,30 @@ export function useAgoraLive(liveId: string | undefined, enabled: boolean, isHos
     let cancelled = false;
     let joined = false;
     let tracks: ILocalTrack[] = [];
+    let mediaReady = false;
+    let changingMedia = false;
+    toggleRef.current = async (kind) => {
+      if (cancelled || !mediaReady || changingMedia || !isHost) return;
+      const track = tracks.find((t) => t.trackMediaType === kind);
+      if (!track) return;
+      changingMedia = true;
+      setMediaBusy(true);
+      setControlError(null);
+      try {
+        const next = !track.enabled;
+        // Disable capture as well as transmission; do not merely mute the preview.
+        await track.setEnabled(next);
+        if (!cancelled) {
+          if (kind === 'audio') setMicEnabled(track.enabled);
+          else setCameraEnabled(track.enabled);
+        }
+      } catch (e) {
+        if (!cancelled) setControlError(e instanceof Error ? e.message : String(e));
+      } finally {
+        changingMedia = false;
+        if (!cancelled) setMediaBusy(false);
+      }
+    };
     let closing: Promise<void> | undefined;
     const client = AgoraRTC.createClient({ mode: 'live', codec: 'vp8' });
     const remote = new Map<string, { audio?: MediaStreamTrack; video?: MediaStreamTrack }>();
@@ -140,6 +175,7 @@ export function useAgoraLive(liveId: string | undefined, enabled: boolean, isHos
           tracks = captured;
           await client.publish(captured);
           if (cancelled) return;
+          mediaReady = true;
           setLocalStream(new MediaStream(captured.map((t) => t.getMediaStreamTrack())));
         }
         if (!cancelled) setConnState('connected');
@@ -154,10 +190,12 @@ export function useAgoraLive(liveId: string | undefined, enabled: boolean, isHos
       const cleanup = close();
       queue.current = Promise.allSettled([setup, cleanup]).then(() => {});
       stopRef.current = () => {};
+      toggleRef.current = async () => {};
     };
   }, [liveId, enabled, isHost, type, attempt]);
 
-  return { localStream, remoteStream, connState, error, retry, stop };
+  return { localStream, remoteStream, connState, error, retry, stop,
+    micEnabled, cameraEnabled, mediaBusy, controlError, toggleMic, toggleCamera };
 }
 
 /** Native local preview only: no signaling or network broadcast before Go Live. */

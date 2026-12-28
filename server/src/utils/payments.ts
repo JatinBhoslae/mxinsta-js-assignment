@@ -29,10 +29,16 @@ export async function getIntent(id: string, userId?: string) {
 export function checkSession(intent: PaymentIntent, session: Stripe.Checkout.Session) {
   if (session.livemode || session.mode !== 'payment' || intent.provider !== 'stripe' ||
       intent.provider_charge_id !== session.id || session.metadata?.intent_id !== intent.id ||
-      session.metadata?.user_id !== intent.user_id || session.client_reference_id !== intent.id ||
-      session.currency?.toUpperCase() !== intent.currency.toUpperCase() ||
-      session.amount_total !== Math.round(Number(intent.amount) * 100)) {
+      session.metadata?.user_id !== intent.user_id || session.client_reference_id !== intent.id) {
     throw new ApiError(400, 'Stripe session does not match the stored payment');
+  }
+  // Unpaid/expired sessions need identity verification, not a paid-amount check.
+  // For fulfillment, the current Stripe API reports the original integration
+  // currency and total; localized presentment is separate.
+  if (session.payment_status === 'paid' && (
+      session.currency?.toUpperCase() !== intent.currency.toUpperCase() ||
+      session.amount_total !== Math.round(Number(intent.amount) * 100))) {
+    throw new ApiError(400, 'Paid Stripe amount or currency does not match the stored payment');
   }
 }
 

@@ -437,11 +437,12 @@ export function useSendLiveLike() {
 }
 
 // Presence-based viewer count
-export function useLivePresence(liveId: string | undefined) {
+export function useLivePresence(liveId: string | undefined, excludeUserId?: string) {
   const { user } = useAuth();
   const [count, setCount] = useState(0);
 
   useEffect(() => {
+    setCount(0);
     if (!liveId) return;
     const key = user?.id ?? `guest-${Math.random().toString(36).slice(2)}`;
     const channel = api.channel(`live-presence-${liveId}`, {
@@ -450,7 +451,7 @@ export function useLivePresence(liveId: string | undefined) {
     channel
       .on('presence', { event: 'sync' }, () => {
         const state = channel.presenceState();
-        setCount(Object.keys(state).length);
+        setCount(Object.keys(state).filter((key) => key !== excludeUserId).length);
       })
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
@@ -460,7 +461,7 @@ export function useLivePresence(liveId: string | undefined) {
     return () => {
       api.removeChannel(channel);
     };
-  }, [liveId, user?.id]);
+  }, [liveId, user?.id, excludeUserId]);
 
   return count;
 }
